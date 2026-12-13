@@ -1,0 +1,612 @@
+unit Unit1;
+
+interface
+
+uses
+  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants,
+  System.Classes, System.Math, OpenGL, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
+  Vcl.Dialogs, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Samples.Spin,
+  VclTee.TeeGDIPlus, VCLTee.TeEngine, VCLTee.Series, VCLTee.TeeProcs,
+  VCLTee.Chart;
+
+type
+  TForm1 = class(TForm)
+    Timer1: TTimer;
+    Timer2: TTimer;
+    GroupBox1: TGroupBox;
+    GroupBox5: TGroupBox;
+    Label1: TLabel;
+    Label2: TLabel;
+    Label3: TLabel;
+    Chart1: TChart;
+    Series1: TLineSeries;
+    Series2: TLineSeries;
+    SpinEdit1: TSpinEdit;
+    SpinEdit2: TSpinEdit;
+    SpinEdit3: TSpinEdit;
+    Button1: TButton;
+    Button2: TButton;
+    Button3: TButton;
+    Button4: TButton;
+    SaveDialog1: TSaveDialog;
+    Edit19: TEdit;
+    Edit20: TEdit;
+    procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
+    procedure FormResize(Sender: TObject);
+    procedure Timer1Timer(Sender: TObject);
+    procedure Timer2Timer(Sender: TObject);
+    procedure SpinEdit1Change(Sender: TObject);
+    procedure SpinEdit2Change(Sender: TObject);
+    procedure SpinEdit3Change(Sender: TObject);
+    procedure Button1Click(Sender: TObject);
+    procedure Button2Click(Sender: TObject);
+    procedure Button3Click(Sender: TObject);
+    procedure Button4Click(Sender: TObject);
+  private
+    myDC: HDC;
+    myRC: HGLRC;
+    EnergyData: array of Double;
+    E0: Double;
+    procedure SetupPixelFormat;
+    procedure SetupUI;
+    procedure RenderScene;
+    procedure Dinamika(a, b, w1, w2: Double; out a1, a2: Double);
+    procedure StepRKN;
+    procedure UpdateAngles;
+    procedure UpdateSinus;
+    procedure AddSample;
+    function TotalEnergy: Double;
+  end;
+
+const
+  // Material dan cahaya (dibuat lebih natural, highlight tidak terlalu putih)
+  mat_specular: array [0..3] of GLfloat = (0.3, 0.3, 0.3, 1.0);
+  mat_shininess: GLfloat = 30.0;
+  light_position: array [0..3] of GLfloat = (0.5, 1.0, 1.0, 0.0);
+  light_ambient: array [0..3] of GLfloat = (0.35, 0.35, 0.35, 1.0);
+  light_diffuse: array [0..3] of GLfloat = (0.90, 0.90, 0.90, 1.0);
+
+  SKALA = 10.0;   // 1 m = 10 satuan OpenGL
+
+  // Range of motion untuk mode sinusoidal (derajat)
+  BahuMin = -30;
+  BahuMax = 90;
+  SikuMin = 0;
+  SikuMax = 120;
+  MCPMax = 90;
+  PIPMax = 100;
+  DIPMax = 80;
+
+var
+  Form1: TForm1;
+  sphere, cylinder: GLUquadricObj;
+  xpos, ypos, zpos: real;
+  pitch, yaw, roll: extended;
+  rotangle, rotanglee: extended;       // sudut bahu (absolut) dan siku (relatif), derajat
+  jari1, jari2, jari3: Double;         // fleksi MCP, PIP, DIP (derajat)
+  ModeSinus: Boolean;
+  teta1, teta2, omega1, omega2: Double; // sudut absolut dari vertikal ke bawah (rad)
+  t, dt, grav: Double;
+  tao1, tao2: Double;                  // torsi aktif (0 untuk uji pasif)
+  l1, l2, lc1, lc2, m1, m2, i1, i2: Double;
+
+implementation
+
+{$R *.dfm}
+
+procedure SkinColor;
+begin
+  glColor3f(0.93, 0.72, 0.58);
+end;
+
+procedure JointColor;
+begin
+  glColor3f(0.82, 0.60, 0.47);
+end;
+
+procedure TForm1.SetupPixelFormat;
+var
+  nPixelFormat: Integer;
+  pfd: TPixelFormatDescriptor;
+begin
+  FillChar(pfd, SizeOf(pfd), 0);
+  with pfd do
+  begin
+    nSize := SizeOf(pfd);
+    nVersion := 1;
+    dwFlags := PFD_DRAW_TO_WINDOW or PFD_SUPPORT_OPENGL or PFD_DOUBLEBUFFER;
+    iPixelType := PFD_TYPE_RGBA;
+    cColorBits := 32;
+    cDepthBits := 32;
+    iLayerType := PFD_MAIN_PLANE;
+  end;
+  nPixelFormat := ChoosePixelFormat(myDC, @pfd);
+  SetPixelFormat(myDC, nPixelFormat, @pfd);
+end;
+
+//  Penggambaran 3D
+
+procedure DrawPalm(hw, hh, len: Double);
+const
+  NS = 28;      // jumlah sisi penampang
+  NZ = 8;       // jumlah potongan sepanjang telapak
+  EXPN = 3.0;   // 2 = elips, makin besar makin mendekati persegi
+var
+  i, j: Integer;
+
+  procedure Vtx(a, f: Double);
+  var
+    c, s, w, h, px, py, nx, ny, nl: Double;
+  begin
+    w := hw * (0.72 + 0.28 * f);     // lebar: sempit di pergelangan
+    h := hh * (1.10 - 0.25 * f);     // tebal: sedikit menipis ke jari
+    c := cos(a);
+    s := sin(a);
+    px := w * Sign(c) * Power(Abs(c), 2 / EXPN);
+    py := h * Sign(s) * Power(Abs(s), 2 / EXPN);
+    nx := Sign(px) * Power(Abs(px / w), EXPN - 1) / w;
+    ny := Sign(py) * Power(Abs(py / h), EXPN - 1) / h;
+    nl := Sqrt(nx * nx + ny * ny);
+    if nl > 0 then
+      glNormal3f(nx / nl, ny / nl, 0);
+    glVertex3f(px, py, f * len);
+  end;
+
+begin
+  for j := 0 to NZ - 1 do
+  begin
+    glBegin(GL_QUAD_STRIP);
+    for i := 0 to NS do
+    begin
+      Vtx(2 * Pi * i / NS, j / NZ);
+      Vtx(2 * Pi * i / NS, (j + 1) / NZ);
+    end;
+    glEnd;
+  end;
+end;
+
+// Satu jari: 3 ruas (proksimal, medial, distal) dengan sendi MCP, PIP, DIP
+procedure DrawFinger(r, len, f1, f2, f3: Double);
+var
+  seg, flex: array[1..3] of Double;
+  k: Integer;
+begin
+  seg[1] := 0.46 * len;
+  seg[2] := 0.30 * len;
+  seg[3] := 0.24 * len;
+  flex[1] := f1;
+  flex[2] := f2;
+  flex[3] := f3;
+  glPushMatrix;
+    for k := 1 to 3 do
+    begin
+      glRotate(flex[k], 1, 0, 0);
+      JointColor;
+      gluSphere(sphere, r * 1.05, 16, 16);
+      SkinColor;
+      gluCylinder(cylinder, r, r * 0.9, seg[k], 16, 4);
+      glTranslate(0, 0, seg[k]);
+      r := r * 0.9;
+    end;
+    JointColor;
+    gluSphere(sphere, r * 1.05, 16, 16);
+  glPopMatrix;
+end;
+
+// Tangan: proporsi hand length = 0.108 H terhadap forearm 0.146 H
+procedure DrawHand(forearmLen: Double);
+const
+  FX: array[1..4] of Double = (-0.31, -0.105, 0.105, 0.31);
+  FR: array[1..4] of Double = (0.056, 0.064, 0.068, 0.062);
+  FL: array[1..4] of Double = (0.78, 0.93, 1.0, 0.90);
+  FS: array[1..4] of Double = (-9, -3, 1, 5);              // spread jari (derajat)
+  FZ: array[1..4] of Double = (-0.14, -0.03, 0.0, -0.07);  // lengkung buku jari
+var
+  hand, tp, fj: Double;
+  k: Integer;
+begin
+  hand := forearmLen * 0.108 / 0.146;
+  tp := 0.55 * hand;   // panjang telapak
+  fj := 0.45 * hand;   // panjang jari tengah
+
+  SkinColor;
+  DrawPalm(0.42, 0.15, tp);
+
+  // empat jari
+  for k := 1 to 4 do
+  begin
+    glPushMatrix;
+      glTranslate(FX[k], 0, tp + FZ[k] * fj);
+      glRotate(FS[k], 0, 1, 0);
+      DrawFinger(FR[k], fj * FL[k], jari1, jari2, jari3);
+    glPopMatrix;
+  end;
+
+  // ibu jari
+  glPushMatrix;
+    glTranslate(0.32, -0.03, 0.22 * tp);
+    glRotate(32, 0, 1, 0);
+    glRotate(-10, 1, 0, 0);
+    DrawFinger(0.072, 0.85 * fj, jari1 * 0.5, jari2 * 0.5, jari3 * 0.5);
+  glPopMatrix;
+end;
+
+procedure TForm1.RenderScene;
+var
+  length1, length2: Double;
+begin
+  length1 := l1 * SKALA;
+  length2 := l2 * SKALA;
+
+  glClearColor(0.73, 0.85, 1.0, 1);
+  glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
+  glLoadIdentity;
+
+  // kamera / orientasi tampilan
+  glTranslate(xpos, ypos, zpos);
+  glRotate(pitch, 0, 0, 1);
+  glRotate(yaw, 0, 1, 0);
+  glRotate(roll, 1, 0, 0);
+
+  // lengan menggantung ke bawah pada sudut 0
+  glRotate(180, 0, 1, 0);
+  glRotate(90, 1, 0, 0);
+  glRotate(rotangle, 1, 0, 0);          // sendi bahu
+
+  glPushMatrix;
+    JointColor;
+    gluSphere(sphere, 0.75, 32, 32);    // sendi bahu
+    SkinColor;
+    gluCylinder(cylinder, 0.55, 0.36, length1, 32, 32);   // lengan atas
+
+    glTranslate(0, 0, length1);
+    JointColor;
+    gluSphere(sphere, 0.40, 32, 32);    // sendi siku
+    glRotate(rotanglee, 1, 0, 0);       // fleksi siku (relatif)
+
+    glPushMatrix;
+      SkinColor;
+      gluCylinder(cylinder, 0.36, 0.27, length2, 32, 32); // lengan bawah
+      glTranslate(0, 0, length2);
+      JointColor;
+      gluSphere(sphere, 0.29, 32, 32);  // pergelangan tangan
+      DrawHand(length2);
+    glPopMatrix;
+  glPopMatrix;
+
+  SwapBuffers(myDC);
+end;
+
+// ---------------------------------------------------------------------------
+//  Dinamika double pendulum
+//  teta1, teta2 = sudut absolut tiap segmen dari vertikal ke bawah
+//  M(q) q'' = tau - C(q,q') - G(q)
+// ---------------------------------------------------------------------------
+
+procedure TForm1.Dinamika(a, b, w1, w2: Double; out a1, a2: Double);
+var
+  s, c, p11, p12, p22, r1, r2, det: Double;
+begin
+  s := sin(a - b);
+  c := cos(a - b);
+
+  p11 := i1 + m1 * sqr(lc1) + m2 * sqr(l1);
+  p12 := m2 * l1 * lc2 * c;
+  p22 := i2 + m2 * sqr(lc2);
+
+  r1 := tao1 - m2 * l1 * lc2 * s * w2 * w2
+        - (m1 * lc1 + m2 * l1) * grav * sin(a);
+  r2 := tao2 + m2 * l1 * lc2 * s * w1 * w1
+        - m2 * lc2 * grav * sin(b);
+
+  det := p11 * p22 - p12 * p12;
+  a1 := (r1 * p22 - p12 * r2) / det;
+  a2 := (p11 * r2 - p12 * r1) / det;
+end;
+
+// Runge-Kutta-Nystrom orde 4 (RK IV untuk persamaan diferensial orde dua)
+procedure TForm1.StepRKN;
+var
+  k1, k2, k3, k4: array[1..2] of Double;
+  f1, f2: Double;
+begin
+  Dinamika(teta1, teta2, omega1, omega2, f1, f2);
+  k1[1] := dt / 2 * f1;
+  k1[2] := dt / 2 * f2;
+
+  Dinamika(teta1 + dt / 2 * omega1 + dt / 4 * k1[1],
+           teta2 + dt / 2 * omega2 + dt / 4 * k1[2],
+           omega1 + k1[1], omega2 + k1[2], f1, f2);
+  k2[1] := dt / 2 * f1;
+  k2[2] := dt / 2 * f2;
+
+  Dinamika(teta1 + dt / 2 * omega1 + dt / 4 * k1[1],
+           teta2 + dt / 2 * omega2 + dt / 4 * k1[2],
+           omega1 + k2[1], omega2 + k2[2], f1, f2);
+  k3[1] := dt / 2 * f1;
+  k3[2] := dt / 2 * f2;
+
+  Dinamika(teta1 + dt * omega1 + dt * k3[1],
+           teta2 + dt * omega2 + dt * k3[2],
+           omega1 + 2 * k3[1], omega2 + 2 * k3[2], f1, f2);
+  k4[1] := dt / 2 * f1;
+  k4[2] := dt / 2 * f2;
+
+  teta1 := teta1 + dt * (omega1 + (k1[1] + k2[1] + k3[1]) / 3);
+  teta2 := teta2 + dt * (omega2 + (k1[2] + k2[2] + k3[2]) / 3);
+  omega1 := omega1 + (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]) / 3;
+  omega2 := omega2 + (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]) / 3;
+  t := t + dt;
+end;
+
+// Energi total E = T + V (acuan V = 0 di titik bahu); konstan pada uji pasif
+function TForm1.TotalEnergy: Double;
+var
+  p11, p12, p22: Double;
+begin
+  p11 := i1 + m1 * sqr(lc1) + m2 * sqr(l1);
+  p12 := m2 * l1 * lc2 * cos(teta1 - teta2);
+  p22 := i2 + m2 * sqr(lc2);
+  Result := 0.5 * p11 * sqr(omega1) + p12 * omega1 * omega2
+            + 0.5 * p22 * sqr(omega2)
+            - (m1 * lc1 + m2 * l1) * grav * cos(teta1)
+            - m2 * lc2 * grav * cos(teta2);
+end;
+
+procedure TForm1.UpdateAngles;
+begin
+  rotangle := teta1 * 180 / Pi;
+  rotanglee := (teta2 - teta1) * 180 / Pi;   // sudut siku relatif
+  if not ModeSinus then
+  begin
+    // posisi jari rileks pada uji pasif
+    jari1 := 10;
+    jari2 := 15;
+    jari3 := 10;
+  end;
+end;
+
+// Trajektori sinusoidal dengan range of motion tertentu
+procedure TForm1.UpdateSinus;
+var
+  s: Double;
+begin
+  s := sin(2 * t);
+  rotangle := (BahuMax + BahuMin) / 2 + (BahuMax - BahuMin) / 2 * s;
+  rotanglee := SikuMin + (SikuMax - SikuMin) * (0.5 + 0.5 * s);
+  jari1 := MCPMax * (0.5 + 0.5 * s);
+  jari2 := PIPMax * (0.5 + 0.5 * s);
+  jari3 := DIPMax * (0.5 + 0.5 * s);
+end;
+
+// Tambah satu titik data ke grafik dan array energi
+procedure TForm1.AddSample;
+var
+  e: Double;
+begin
+  if ModeSinus then
+    e := 0
+  else
+    e := TotalEnergy;
+
+  Series1.AddXY(t, rotangle);
+  Series2.AddXY(t, rotanglee);
+  SetLength(EnergyData, Series1.Count);
+  EnergyData[Series1.Count - 1] := e;
+end;
+
+procedure TForm1.SetupUI;
+var
+  deg: string;
+begin
+  deg := #$00B0;    // simbol derajat
+
+  Chart1.Title.Text.Clear;
+  Chart1.Title.Text.Add('Shoulder and Elbow Joint Angles');
+  Chart1.BottomAxis.Title.Caption := 'Time (s)';
+  Chart1.LeftAxis.Title.Caption := 'Angle (' + deg + ')';
+  Series1.Title := 'Shoulder angle';
+  Series2.Title := 'Elbow angle';
+end;
+
+procedure TForm1.FormCreate(Sender: TObject);
+begin
+  myDC := GetDC(Handle);
+  SetupPixelFormat;
+  myRC := wglCreateContext(myDC);
+  wglMakeCurrent(myDC, myRC);
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  glShadeModel(GL_SMOOTH);
+  glClearDepth(1.0);
+  glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
+
+  sphere := gluNewQuadric();
+  cylinder := gluNewQuadric();
+  gluQuadricNormals(sphere, GLU_SMOOTH);
+  gluQuadricNormals(cylinder, GLU_SMOOTH);
+
+  // warna objek lewat glColor (warna kulit)
+  glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+  glEnable(GL_COLOR_MATERIAL);
+
+  glMaterialfv(GL_FRONT, GL_SPECULAR, @mat_specular);
+  glMaterialfv(GL_BACK, GL_SPECULAR, @mat_specular);
+  glMaterialfv(GL_FRONT, GL_SHININESS, @mat_shininess);
+  glMaterialfv(GL_BACK, GL_SHININESS, @mat_shininess);
+  glLightfv(GL_LIGHT0, GL_POSITION, @light_position);
+  glLightfv(GL_LIGHT0, GL_AMBIENT, @light_ambient);
+  glLightfv(GL_LIGHT0, GL_DIFFUSE, @light_diffuse);
+  glEnable(GL_LIGHTING);
+  glEnable(GL_LIGHT0);
+
+  xpos := 4;
+  ypos := 3;
+  zpos := -20;
+  pitch := SpinEdit1.Value;
+  yaw := SpinEdit2.Value;
+  roll := SpinEdit3.Value;
+
+  // --- parameter antropometri (Winter/Dempster): BW = 60 kg, H = 160 cm ---
+  grav := 9.81;
+  dt := 0.005;
+  tao1 := 0;      // uji pasif: torsi aktif = 0
+  tao2 := 0;
+
+  l1 := 0.186 * 1.60;          // panjang lengan atas (m)
+  l2 := 0.146 * 1.60;          // panjang lengan bawah (m)
+  m1 := 0.028 * 60;            // massa lengan atas (kg)
+  m2 := 0.016 * 60;            // massa lengan bawah (kg)
+  lc1 := 0.436 * l1;           // pusat massa dari sendi proksimal
+  lc2 := 0.430 * l2;
+  i1 := m1 * sqr(0.322 * l1);  // inersia terhadap pusat massa
+  i2 := m2 * sqr(0.303 * l2);
+
+  ModeSinus := True;           // mode sinusoidal langsung aktif
+  teta1 := 30 * Pi / 180;
+  teta2 := 120 * Pi / 180;
+  omega1 := 0;
+  omega2 := 0;
+  t := 0;
+  E0 := TotalEnergy;
+  UpdateAngles;
+  UpdateSinus;                 // pose awal sesuai trajektori sinusoidal
+
+  SetupUI;
+
+  Timer1.Interval := 16;
+  Timer2.Interval := 16;
+  Timer1.Enabled := True;
+  Timer2.Enabled := True;      // animasi langsung berjalan
+  Button2.Caption := 'Stop';
+end;
+
+procedure TForm1.FormDestroy(Sender: TObject);
+begin
+  gluDeleteQuadric(sphere);
+  gluDeleteQuadric(cylinder);
+  wglMakeCurrent(0, 0);
+  wglDeleteContext(myRC);
+  ReleaseDC(Handle, myDC);
+end;
+
+procedure TForm1.FormResize(Sender: TObject);
+begin
+  if (myRC = 0) or (ClientHeight = 0) then
+    Exit;
+  glViewport(0, 0, ClientWidth, ClientHeight);
+  glMatrixMode(GL_PROJECTION);
+  glLoadIdentity;
+  gluPerspective(45.0, ClientWidth / ClientHeight, 1, 100.0);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadIdentity;
+end;
+
+procedure TForm1.Timer1Timer(Sender: TObject);
+begin
+  RenderScene;
+end;
+
+procedure TForm1.Timer2Timer(Sender: TObject);
+var
+  k: Integer;
+begin
+  if ModeSinus then
+  begin
+    t := t + 3 * dt;
+    UpdateSinus;
+  end
+  else
+  begin
+    for k := 1 to 3 do
+      StepRKN;
+    UpdateAngles;
+  end;
+  AddSample;
+end;
+
+procedure TForm1.SpinEdit1Change(Sender: TObject);
+begin
+  pitch := SpinEdit1.Value;
+end;
+
+procedure TForm1.SpinEdit2Change(Sender: TObject);
+begin
+  yaw := SpinEdit2.Value;
+end;
+
+procedure TForm1.SpinEdit3Change(Sender: TObject);
+begin
+  roll := SpinEdit3.Value;
+end;
+
+// Start: reset waktu dan grafik, lalu jalankan lagi
+// (Edit19/Edit20 hanya dipakai bila ModeSinus = False)
+procedure TForm1.Button1Click(Sender: TObject);
+begin
+  teta1 := StrToFloatDef(Edit19.Text, 30) * Pi / 180;
+  teta2 := StrToFloatDef(Edit20.Text, 120) * Pi / 180;
+  omega1 := 0;
+  omega2 := 0;
+  tao1 := 0;
+  tao2 := 0;
+  t := 0;
+  E0 := TotalEnergy;
+  UpdateAngles;
+  if ModeSinus then
+    UpdateSinus;
+  Series1.Clear;
+  Series2.Clear;
+  SetLength(EnergyData, 0);
+  AddSample;
+  Button2.Caption := 'Stop';
+  Timer2.Enabled := True;
+end;
+
+procedure TForm1.Button2Click(Sender: TObject);
+begin
+  if Timer2.Enabled then
+  begin
+    Timer2.Enabled := False;
+    Button2.Caption := 'Continue';
+  end
+  else
+  begin
+    Timer2.Enabled := True;
+    Button2.Caption := 'Stop';
+  end;
+end;
+
+procedure TForm1.Button3Click(Sender: TObject);
+begin
+  Close;
+end;
+
+procedure TForm1.Button4Click(Sender: TObject);
+var
+  SaveFile: TextFile;
+  i: Integer;
+  e: Double;
+begin
+  if SaveDialog1.Execute then
+  begin
+    AssignFile(SaveFile, SaveDialog1.FileName);
+    Rewrite(SaveFile);
+    WriteLn(SaveFile, 'Waktu_s, Bahu_deg, Siku_deg, Energi_J');
+    for i := 0 to Series1.Count - 1 do
+    begin
+      if i < Length(EnergyData) then
+        e := EnergyData[i]
+      else
+        e := 0;
+      WriteLn(SaveFile, Format('%.4f, %.4f, %.4f, %.6f',
+        [Series1.XValue[i], Series1.YValue[i], Series2.YValue[i], e]));
+    end;
+    CloseFile(SaveFile);
+    ShowMessage('Data berhasil disimpan ke file: ' + SaveDialog1.FileName);
+  end;
+end;
+
+end.
