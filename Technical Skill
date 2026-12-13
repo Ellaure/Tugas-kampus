@@ -1,0 +1,208 @@
+unit async;
+
+interface
+
+uses
+  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes, Vcl.Graphics,
+  Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, System.Math;
+
+type
+  tvec = array[1..3] of double;
+  tmat = array[1..3, 1..3] of double;
+
+  TForm1 = class(TForm)
+    Button1: TButton;
+    labelbw: TLabel;
+    labelbh: TLabel;
+    labeltheta: TLabel;
+    labelomega: TLabel;
+    labelacc: TLabel;
+    editbw: TEdit;
+    editbh: TEdit;
+    edittheta1: TEdit;
+    edittheta2: TEdit;
+    edittheta3: TEdit;
+    editomega1: TEdit;
+    editomega2: TEdit;
+    editomega3: TEdit;
+    editacc1: TEdit;
+    editacc2: TEdit;
+    editacc3: TEdit;
+    memo1: TMemo;
+    procedure Button1Click(Sender: TObject);
+  private
+    { Private declarations }
+    mass, len, com, inertia: tvec;
+    stiff, damp: tvec;
+    procedure segmentparams(bw, bh: double);
+    function segradius(i, k: integer): double;
+    procedure computedynamics(const theta, omega: tvec; var m, c: tmat; var gv: tvec);
+    procedure printmatrix(const title: string; const a: tmat);
+    procedure printvector(const title: string; const v: tvec);
+  public
+    { Public declarations }
+  end;
+
+var
+  Form1: TForm1;
+
+implementation
+
+{$R *.dfm}
+
+const
+  gravity = 9.81;
+
+// segment parameters from BW (kg) and BH (m), Winter / Dempster ratios
+procedure TForm1.segmentparams(bw, bh: double);
+const
+  massratio: tvec = (0.028, 0.016, 0.006);
+  lenratio: tvec = (0.186, 0.146, 0.108);
+  comratio: tvec = (0.436, 0.430, 0.506);
+  gyrratio: tvec = (0.322, 0.303, 0.297);
+var
+  i: integer;
+begin
+  for i := 1 to 3 do
+  begin
+    mass[i] := massratio[i] * bw;
+    len[i] := lenratio[i] * bh;
+    com[i] := comratio[i] * len[i];
+    inertia[i] := mass[i] * sqr(gyrratio[i] * len[i]);
+  end;
+  // passive joint properties (placeholder values, replace with literature data)
+  stiff[1] := 3.0;  stiff[2] := 2.0;  stiff[3] := 1.0;   // Nm/rad
+  damp[1] := 0.5;   damp[2] := 0.3;   damp[3] := 0.1;    // Nms/rad
+end;
+
+// distance from joint k to the point that carries segment i velocity
+function TForm1.segradius(i, k: integer): double;
+begin
+  if k < i then
+    result := len[k]
+  else
+    result := com[i];
+end;
+
+// M(q), C(q,qdot), G(q) from the Euler-Lagrange equation
+// absolute angles: alpha1 = theta1, alpha2 = theta1 + theta2, alpha3 = theta1 + theta2 + theta3
+procedure TForm1.computedynamics(const theta, omega: tvec; var m, c: tmat; var gv: tvec);
+var
+  alpha, wa, ga: tvec;
+  h, ma, ca: tmat;
+  i, j, k, p: integer;
+  s: double;
+begin
+  alpha[1] := theta[1];
+  wa[1] := omega[1];
+  for k := 2 to 3 do
+  begin
+    alpha[k] := alpha[k - 1] + theta[k];
+    wa[k] := wa[k - 1] + omega[k];
+  end;
+
+  for k := 1 to 3 do
+  begin
+    for p := 1 to 3 do
+    begin
+      h[k, p] := 0;
+      for i := Max(k, p) to 3 do
+        h[k, p] := h[k, p] + mass[i] * segradius(i, k) * segradius(i, p);
+      ma[k, p] := h[k, p] * cos(alpha[k] - alpha[p]);
+      if k = p then
+        ma[k, p] := ma[k, p] + inertia[k];
+      ca[k, p] := h[k, p] * sin(alpha[k] - alpha[p]) * wa[p];
+    end;
+    s := 0;
+    for i := k to 3 do
+      s := s + mass[i] * segradius(i, k);
+    ga[k] := gravity * sin(alpha[k]) * s;
+  end;
+
+  // transform from absolute angles to joint angles
+  for j := 1 to 3 do
+  begin
+    gv[j] := 0;
+    for k := j to 3 do
+      gv[j] := gv[j] + ga[k];
+    for p := 1 to 3 do
+    begin
+      m[j, p] := 0;
+      c[j, p] := 0;
+      for i := j to 3 do
+      begin
+        for k := p to 3 do
+        begin
+          m[j, p] := m[j, p] + ma[i, k];
+          c[j, p] := c[j, p] + ca[i, k];
+        end;
+      end;
+    end;
+  end;
+end;
+
+procedure TForm1.printmatrix(const title: string; const a: tmat);
+var
+  i: integer;
+begin
+  memo1.Lines.Add(title);
+  for i := 1 to 3 do
+    memo1.Lines.Add(Format('  %12.5f %12.5f %12.5f', [a[i, 1], a[i, 2], a[i, 3]]));
+  memo1.Lines.Add('');
+end;
+
+procedure TForm1.printvector(const title: string; const v: tvec);
+begin
+  memo1.Lines.Add(title);
+  memo1.Lines.Add(Format('  %12.5f %12.5f %12.5f', [v[1], v[2], v[3]]));
+  memo1.Lines.Add('');
+end;
+
+procedure TForm1.Button1Click(Sender: TObject);
+var
+  bw, bh: double;
+  theta, omega, acc, gv, tp, ta: tvec;
+  m, c: tmat;
+  i, j: integer;
+begin
+  bw := StrToFloat(editbw.Text);
+  bh := StrToFloat(editbh.Text) / 100;   // cm to m
+
+  theta[1] := DegToRad(StrToFloat(edittheta1.Text));
+  theta[2] := DegToRad(StrToFloat(edittheta2.Text));
+  theta[3] := DegToRad(StrToFloat(edittheta3.Text));
+  omega[1] := DegToRad(StrToFloat(editomega1.Text));
+  omega[2] := DegToRad(StrToFloat(editomega2.Text));
+  omega[3] := DegToRad(StrToFloat(editomega3.Text));
+  acc[1] := DegToRad(StrToFloat(editacc1.Text));
+  acc[2] := DegToRad(StrToFloat(editacc2.Text));
+  acc[3] := DegToRad(StrToFloat(editacc3.Text));
+
+  segmentparams(bw, bh);
+  computedynamics(theta, omega, m, c, gv);
+
+  // passive torque (spring and damper) and active torque from inverse dynamics
+  for j := 1 to 3 do
+  begin
+    tp[j] := stiff[j] * theta[j] + damp[j] * omega[j];
+    ta[j] := gv[j] + tp[j];
+    for i := 1 to 3 do
+      ta[j] := ta[j] + m[j, i] * acc[i] + c[j, i] * omega[i];
+  end;
+
+  memo1.Clear;
+  memo1.Lines.Add('Segment parameters (upper arm, forearm, hand)');
+  printvector('  mass (kg)', mass);
+  printvector('  length (m)', len);
+  printvector('  com distance from proximal joint (m)', com);
+  printvector('  inertia about com (kg m2)', inertia);
+  memo1.Lines.Add('Model: M(q) qddot + C(q,qdot) qdot + G(q) = tau active - tau passive');
+  memo1.Lines.Add('');
+  printmatrix('M(q) (kg m2)', m);
+  printmatrix('C(q,qdot) (kg m2/s)', c);
+  printvector('G(q) (Nm)', gv);
+  printvector('tau passive (Nm)', tp);
+  printvector('tau active (Nm)', ta);
+end;
+
+end.
