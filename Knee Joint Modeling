@@ -1,0 +1,739 @@
+unit knee;
+
+interface
+
+uses
+  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes,
+  System.Math, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, VclTee.TeeGDIPlus,
+  Vcl.ExtCtrls, VCLTee.Series, Vcl.StdCtrls, VCLTee.TeEngine, VCLTee.TeeProcs,
+  VCLTee.Chart, OpenGL, Vcl.Buttons, Vcl.Mask, Vcl.ComCtrls;
+
+type
+  TFormKnee = class(TForm)
+    groupbox1: TGroupBox;
+    label1: TLabel;
+    button1: TButton;
+    button2: TButton;
+    button3: TButton;
+    bitbtn1: TBitBtn;
+    radiobutton1: TRadioButton;
+    radiobutton2: TRadioButton;
+    labelededit1: TLabeledEdit;
+    labelededit2: TLabeledEdit;
+    labelededit3: TLabeledEdit;
+    labelededit4: TLabeledEdit;
+    labelededit6: TLabeledEdit;
+    labelededit7: TLabeledEdit;
+    labelededit8: TLabeledEdit;
+    labelededit9: TLabeledEdit;
+    labelededit10: TLabeledEdit;
+    chart1: TChart;
+    series1: TLineSeries;
+    chart2: TChart;
+    series2: TLineSeries;
+    chart3: TChart;
+    series3: TLineSeries;
+    chart4: TChart;
+    series4: TPointSeries;
+    chart5: TChart;
+    series5: TLineSeries;
+    chart6: TChart;
+    series6: TPointSeries;
+    chart7: TChart;
+    series7: TLineSeries;
+    chart8: TChart;
+    series8: TLineSeries;
+    chart9: TChart;
+    series9: TLineSeries;
+    chart10: TChart;
+    series10: TLineSeries;
+    chart11: TChart;
+    series11: TPointSeries;
+    chart12: TChart;
+    series12: TLineSeries;
+    panelgl: TPanel;
+    statictext2: TStaticText;
+    statictext3: TStaticText;
+    statictext4: TStaticText;
+    statictext5: TStaticText;
+    statictext6: TStaticText;
+    statictext7: TStaticText;
+    trackbar1: TTrackBar;
+    trackbar2: TTrackBar;
+    trackbar3: TTrackBar;
+    trackbar4: TTrackBar;
+    trackbar5: TTrackBar;
+    trackbar6: TTrackBar;
+    listbox1: TListBox;
+    listbox2: TListBox;
+    memo1: TMemo;
+    timer1: TTimer;
+    timer2: TTimer;
+    procedure formcreate(Sender: TObject);
+    procedure formdestroy(Sender: TObject);
+    procedure panelglresize(Sender: TObject);
+    procedure button1click(Sender: TObject);
+    procedure button2click(Sender: TObject);
+    procedure button3click(Sender: TObject);
+    procedure button4click(Sender: TObject);
+    procedure timer1timer(Sender: TObject);
+    procedure trackbar1change(Sender: TObject);
+    procedure trackbar2change(Sender: TObject);
+    procedure trackbar3change(Sender: TObject);
+    procedure trackbar4change(Sender: TObject);
+    procedure trackbar5change(Sender: TObject);
+    procedure trackbar6change(Sender: TObject);
+  private
+    dcgl: HDC;
+    rcgl: HGLRC;
+    procedure aturpixel;
+    procedure bacaparameter;
+    procedure hitungmatriks(q1, q2, q3: Double);
+    function torsipasif(th, thd: Double): Double;
+    procedure hitungotot(th, om: Double);
+    function akselerasi(th, om: Double): Double;
+    procedure langkahrk4;
+    procedure stepaktivasi;
+    procedure jalankansimulasi;
+    procedure perbaruigrafik;
+    procedure bersihgrafik;
+    procedure mulaisimulasi(ekstensi: Boolean; awal: Double);
+    procedure hentikan;
+    procedure isimemo;
+    procedure render;
+  end;
+
+const
+  mat_specular: array [0..3] of GLfloat = (8.0, 8.0, 1.0, 0.0);
+  mat_shininess: GLfloat = 40.0;
+  light_position: array [0..3] of GLfloat = (120.6, 14.0, 41.0, 10.7);
+
+var
+  FormKnee: TFormKnee;
+
+implementation
+
+{$R *.dfm}
+
+const
+  // parameter otot dan simulasi
+  gravitasi = 9.8;
+  fmax = 1800.0;
+  rarm = 0.04;          // lengan momen otot (m)
+  lopt = 0.48;
+  lebarfl = 0.3;
+  phiopt = Pi / 3;
+  vmaks = 1.35;
+  hillk = 2.5;
+  tr = 0.1;
+  tf = 0.15;
+  tstep = 0.1;
+  tstop = 4.0;
+  thetahip = Pi / 2;    // paha ditahan horizontal
+  thetaankle = Pi / 2;  // kaki tegak lurus betis
+  awalpasif = Pi / 3;
+
+var
+  sphere, cylinder: GLUquadricObj;
+  xpos, ypos, zpos, roll, pitch, yaw: Double;
+
+  // data segmen: 1 = paha, 2 = betis, 3 = kaki
+  bw, bh: Double;
+  m1, m2, m3, l1, l2, l3, a1, a2, a3, i1, i2, i3: Double;
+  mmat, hmat: array [1..3, 1..3] of Double;
+  gvec: array [1..3] of Double;
+
+  // parameter torsi pasif
+  cdamp, kp1, kp2, kp3, kp4, phip1, phip2: Double;
+
+  // variabel simulasi (theta = sudut betis dari vertikal, omega = kecepatan sudut)
+  theta, omega, act, urec, dt, simtime: Double;
+  nstep: Integer;
+  modeekstensi: Boolean;
+
+  // hasil perhitungan otot untuk grafik
+  mlen, flen, fvel, fmus, taumus, taupas: Double;
+
+// ubah teks dari edit box jadi angka (koma atau titik sama-sama bisa)
+function tofloat(const s: string): Double;
+var
+  fs: TFormatSettings;
+  t: string;
+begin
+  fs := TFormatSettings.Create;
+  fs.DecimalSeparator := '.';
+  t := StringReplace(Trim(s), ',', '.', [rfReplaceAll]);
+  if not TryStrToFloat(t, Result, fs) then
+    Result := 0;
+end;
+
+// stimulus s1 berupa unit step: 0 sebelum tstep, 1 sesudahnya
+function stimulus(t: Double): Double;
+begin
+  if t >= tstep then
+    Result := 1
+  else
+    Result := 0;
+end;
+
+// kurva rekrutmen u dari stimulus s1
+function rekrutmen(s1: Double): Double;
+begin
+  Result := 0.5 * Tanh(15.0 * (s1 - 0.5)) + 0.5;
+end;
+
+// dinamika aktivasi: da/dt = (u - a)(u/tr + (1 - u)/tf)
+function dadt(a, uv: Double): Double;
+begin
+  Result := (uv - a) * (uv / tr + (1 - uv) / tf);
+end;
+
+// gambar sumbu x (merah) dan y (hijau)
+procedure drawaxisxy(len: Single);
+begin
+  glDisable(GL_LIGHTING);
+  glLineWidth(2);
+  glBegin(GL_LINES);
+    glColor3f(1, 0, 0); glVertex3f(0, 0, 0); glVertex3f(len, 0, 0);
+    glColor3f(0, 1, 0); glVertex3f(0, 0, 0); glVertex3f(0, len, 0);
+  glEnd;
+  glEnable(GL_LIGHTING);
+end;
+
+// gambar sumbu z (biru)
+procedure drawaxisz(len: Single);
+begin
+  glDisable(GL_LIGHTING);
+  glLineWidth(2);
+  glBegin(GL_LINES);
+    glColor3f(0, 0, 1); glVertex3f(0, 0, 0); glVertex3f(0, 0, len);
+  glEnd;
+  glEnable(GL_LIGHTING);
+end;
+
+// format pixel untuk OpenGL
+procedure TFormKnee.aturpixel;
+var
+  pfd: TPixelFormatDescriptor;
+  nformat: Integer;
+begin
+  FillChar(pfd, SizeOf(pfd), 0);
+  pfd.nSize := SizeOf(pfd);
+  pfd.nVersion := 1;
+  pfd.dwFlags := PFD_DRAW_TO_WINDOW or PFD_SUPPORT_OPENGL or PFD_DOUBLEBUFFER;
+  pfd.iPixelType := PFD_TYPE_RGBA;
+  pfd.cColorBits := 32;
+  pfd.cDepthBits := 32;
+  pfd.iLayerType := PFD_MAIN_PLANE;
+  nformat := ChoosePixelFormat(dcgl, @pfd);
+  SetPixelFormat(dcgl, nformat, @pfd);
+end;
+
+procedure TFormKnee.formcreate(Sender: TObject);
+begin
+  // siapkan OpenGL di panel
+  rcgl := 0;
+  dcgl := GetDC(panelgl.Handle);
+  aturpixel;
+  rcgl := wglCreateContext(dcgl);
+  wglMakeCurrent(dcgl, rcgl);
+
+  glEnable(GL_DEPTH_TEST);
+  glClearColor(0.9, 0.9, 0.9, 0.0);
+  glShadeModel(GL_SMOOTH);
+  glClearDepth(1.0);
+  glDepthFunc(GL_LEQUAL);
+  glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
+
+  sphere := gluNewQuadric();
+  cylinder := gluNewQuadric();
+  gluQuadricNormals(sphere, GLU_SMOOTH);
+  gluQuadricNormals(cylinder, GLU_SMOOTH);
+
+  // material dan cahaya
+  glMaterialfv(GL_FRONT, GL_SPECULAR, @mat_specular);
+  glMaterialfv(GL_BACK, GL_SPECULAR, @mat_specular);
+  glMaterialfv(GL_FRONT, GL_SHININESS, @mat_shininess);
+  glMaterialfv(GL_BACK, GL_SHININESS, @mat_shininess);
+  glLightfv(GL_LIGHT0, GL_POSITION, @light_position);
+  glLightfv(GL_LIGHT1, GL_POSITION, @light_position);
+  glLightfv(GL_LIGHT2, GL_POSITION, @light_position);
+  glLightfv(GL_LIGHT3, GL_SPECULAR, @mat_specular);
+  glEnable(GL_LIGHTING);
+  glEnable(GL_LIGHT0);
+  glEnable(GL_LIGHT1);
+  glEnable(GL_LIGHT2);
+  glEnable(GL_LIGHT3);
+
+  xpos := trackbar4.Position;
+  ypos := trackbar5.Position;
+  zpos := trackbar6.Position;
+
+  // kondisi awal
+  theta := 0;
+  omega := 0;
+  act := 0;
+  urec := 0;
+  dt := 0.001;
+  bacaparameter;
+  isimemo;
+  panelglresize(nil);
+end;
+
+procedure TFormKnee.formdestroy(Sender: TObject);
+begin
+  if rcgl <> 0 then
+  begin
+    wglMakeCurrent(0, 0);
+    wglDeleteContext(rcgl);
+    ReleaseDC(panelgl.Handle, dcgl);
+  end;
+end;
+
+// atur ulang tampilan 3D saat ukuran panel berubah
+procedure TFormKnee.panelglresize(Sender: TObject);
+begin
+  if (rcgl = 0) or (panelgl.ClientHeight = 0) then
+    Exit;
+  wglMakeCurrent(dcgl, rcgl);
+  glViewport(0, 0, panelgl.ClientWidth, panelgl.ClientHeight);
+  glMatrixMode(GL_PROJECTION);
+  glLoadIdentity();
+  gluPerspective(45.0, panelgl.ClientWidth / panelgl.ClientHeight, 1, 100.0);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadIdentity();
+  render;
+end;
+
+procedure TFormKnee.bacaparameter;
+var
+  hm: Double;
+begin
+  bh := tofloat(labelededit1.Text);
+  bw := tofloat(labelededit2.Text);
+  hm := bh / 100;   // cm ke m
+
+  m1 := 0.100 * bw;   m2 := 0.0465 * bw;  m3 := 0.0145 * bw;
+  l1 := 0.245 * hm;   l2 := 0.246 * hm;   l3 := 0.152 * hm;
+  // jarak pusat massa dari sendi proksimal
+  a1 := 0.433 * l1;   a2 := 0.433 * l2;   a3 := 0.5 * l3;
+  // momen inersia: I = m (rho * l)^2
+  i1 := m1 * Sqr(0.323 * l1);
+  i2 := m2 * Sqr(0.302 * l2);
+  i3 := m3 * Sqr(0.475 * l3);
+
+  cdamp := tofloat(labelededit3.Text);
+  kp1 := tofloat(labelededit4.Text);
+  kp2 := tofloat(labelededit6.Text);
+  kp3 := tofloat(labelededit7.Text);
+  kp4 := tofloat(labelededit8.Text);
+  phip1 := tofloat(labelededit9.Text) * Pi / 180;   // derajat ke radian
+  phip2 := tofloat(labelededit10.Text) * Pi / 180;
+end;
+
+// matriks persamaan gerak Lagrange: M(q)q" + H(q)q'^2 + G(q) = Q
+procedure TFormKnee.hitungmatriks(q1, q2, q3: Double);
+var
+  b12, b13, b23: Double;
+begin
+  // koefisien kopling antar segmen
+  b12 := (m2 * a2 + m3 * l2) * l1;
+  b13 := m3 * a3 * l1;
+  b23 := m3 * a3 * l2;
+
+  FillChar(mmat, SizeOf(mmat), 0);
+  FillChar(hmat, SizeOf(hmat), 0);
+
+  // matriks inersia M (simetris)
+  mmat[1, 1] := i1 + m1 * Sqr(a1) + (m2 + m3) * Sqr(l1);
+  mmat[2, 2] := i2 + m2 * Sqr(a2) + m3 * Sqr(l2);
+  mmat[3, 3] := i3 + m3 * Sqr(a3);
+  mmat[1, 2] := b12 * Cos(q1 - q2);  mmat[2, 1] := mmat[1, 2];
+  mmat[1, 3] := b13 * Cos(q1 - q3);  mmat[3, 1] := mmat[1, 3];
+  mmat[2, 3] := b23 * Cos(q2 - q3);  mmat[3, 2] := mmat[2, 3];
+
+  // matriks Coriolis/sentrifugal H
+  hmat[1, 2] := b12 * Sin(q1 - q2);  hmat[2, 1] := -hmat[1, 2];
+  hmat[1, 3] := b13 * Sin(q1 - q3);  hmat[3, 1] := -hmat[1, 3];
+  hmat[2, 3] := b23 * Sin(q2 - q3);  hmat[3, 2] := -hmat[2, 3];
+
+  // vektor gravitasi G
+  gvec[1] := (m1 * a1 + (m2 + m3) * l1) * gravitasi * Sin(q1);
+  gvec[2] := (m2 * a2 + m3 * l2) * gravitasi * Sin(q2);
+  gvec[3] := m3 * a3 * gravitasi * Sin(q3);
+end;
+
+// torsi pasif = redaman + elastis di batas bawah dan atas sendi
+function TFormKnee.torsipasif(th, thd: Double): Double;
+var
+  e1, e2: Double;
+begin
+  e1 := -kp2 * (th - phip1);
+  e2 := -kp4 * (phip2 - th);
+  // dibatasi supaya Exp tidak overflow
+  if e1 > 40 then e1 := 40;
+  if e2 > 40 then e2 := 40;
+  Result := -cdamp * thd + kp1 * Exp(e1) - kp3 * Exp(e2);
+end;
+
+// hitung panjang otot, f(l), dan f(v)
+procedure TFormKnee.hitungotot(th, om: Double);
+var
+  x: Double;
+begin
+  // panjang otot dari sudut fleksi lutut (fleksi = pi/2 - theta)
+  mlen := lopt + rarm * ((Pi / 2 - th) - phiopt);
+
+  // force-length: parabola, maksimum 1 di lopt
+  flen := 1 - Sqr((mlen - lopt) / (lebarfl * lopt));
+  if flen < 0 then flen := 0;
+
+  // force-velocity, omega positif = otot memendek (ekstensi)
+  x := om;
+  if x >= 0 then
+  begin
+    // konsentrik: persamaan Hill
+    if x >= vmaks then
+      fvel := 0
+    else
+      fvel := (vmaks - x) / (vmaks + hillk * x);
+  end
+  else
+    // eksentrik: gaya naik sampai maksimal 1.8
+    fvel := 1.8 - 0.8 * Exp(2 * x / vmaks);
+end;
+
+// percepatan sudut lutut dari persamaan gerak yang sudah direduksi
+function TFormKnee.akselerasi(th, om: Double): Double;
+var
+  ieff, gtot, tm, tp: Double;
+begin
+  hitungotot(th, om);
+  hitungmatriks(thetahip, th, th + thetaankle);
+
+  // paha diam dan kaki menempel ke betis, jadi betis + kaki dianggap satu benda
+  // baris 2 dan 3 dijumlah, suku Coriolis-nya saling hilang
+  ieff := mmat[2, 2] + 2 * mmat[2, 3] + mmat[3, 3];
+  gtot := gvec[2] + gvec[3];
+
+  // torsi otot hanya ada di mode ekstensi
+  if modeekstensi then
+    tm := fmax * act * flen * fvel * rarm
+  else
+    tm := 0;
+  tp := torsipasif(th, om);
+
+  // Ieff * theta" = tm + tp - G
+  Result := (tm + tp - gtot) / ieff;
+end;
+
+// integrasi Runge-Kutta orde 4 untuk theta dan omega
+procedure TFormKnee.langkahrk4;
+var
+  k1t, k2t, k3t, k4t, k1w, k2w, k3w, k4w: Double;
+begin
+  // kt = turunan theta (omega), kw = turunan omega (percepatan)
+  k1t := omega;
+  k1w := akselerasi(theta, omega);
+  k2t := omega + 0.5 * dt * k1w;
+  k2w := akselerasi(theta + 0.5 * dt * k1t, omega + 0.5 * dt * k1w);
+  k3t := omega + 0.5 * dt * k2w;
+  k3w := akselerasi(theta + 0.5 * dt * k2t, omega + 0.5 * dt * k2w);
+  k4t := omega + dt * k3w;
+  k4w := akselerasi(theta + dt * k3t, omega + dt * k3w);
+
+  theta := theta + dt / 6 * (k1t + 2 * k2t + 2 * k3t + k4t);
+  omega := omega + dt / 6 * (k1w + 2 * k2w + 2 * k3w + k4w);
+end;
+
+// update aktivasi otot dengan Runge-Kutta orde 4
+procedure TFormKnee.stepaktivasi;
+var
+  ua, ub, uc, k1a, k2a, k3a, k4a: Double;
+begin
+  // nilai u di awal, tengah, dan akhir langkah
+  ua := rekrutmen(stimulus(simtime));
+  ub := rekrutmen(stimulus(simtime + dt / 2));
+  uc := rekrutmen(stimulus(simtime + dt));
+
+  k1a := dadt(act, ua);
+  k2a := dadt(act + 0.5 * dt * k1a, ub);
+  k3a := dadt(act + 0.5 * dt * k2a, ub);
+  k4a := dadt(act + dt * k3a, uc);
+
+  act := act + dt / 6 * (k1a + 2 * k2a + 2 * k3a + k4a);
+  urec := ua;
+end;
+
+// jalankan beberapa langkah simulasi tiap tick timer (10 ms)
+procedure TFormKnee.jalankansimulasi;
+var
+  j, n: Integer;
+begin
+  n := Max(1, Round(0.01 / dt));
+  for j := 1 to n do
+  begin
+    if modeekstensi then
+      stepaktivasi
+    else
+    begin
+      // mode pasif: otot tidak aktif
+      act := 0;
+      urec := 0;
+    end;
+    langkahrk4;
+    Inc(nstep);
+    simtime := nstep * dt;
+  end;
+end;
+
+// hitung nilai untuk ditampilkan lalu masukkan ke grafik
+procedure TFormKnee.perbaruigrafik;
+var
+  thdeg, gtot: Double;
+begin
+  hitungotot(theta, omega);
+  hitungmatriks(thetahip, theta, theta + thetaankle);
+  gtot := gvec[2] + gvec[3];
+
+  if modeekstensi then
+    fmus := fmax * act * flen * fvel
+  else
+    fmus := 0;
+  taumus := fmus * rarm;
+  taupas := torsipasif(theta, omega);
+  thdeg := theta * 180 / Pi;
+
+  series1.AddXY(simtime, thdeg);
+  series7.AddXY(simtime, 90 - thdeg);   // sudut fleksi lutut
+  series2.AddXY(simtime, act);
+  series3.AddXY(simtime, urec);
+  series4.AddXY(omega, fvel);
+  series5.AddXY(simtime, omega);
+  series6.AddXY(mlen, flen);
+  series8.AddXY(simtime, taumus);
+  series9.AddXY(simtime, mlen);
+  series10.AddXY(simtime, gtot);
+  series11.AddXY(mlen, omega);
+  series12.AddXY(simtime, taupas);
+
+  listbox1.Items.Add(Format('%.4f | %.4f', [mlen, flen]));
+  listbox2.Items.Add(Format('%.4f | %.4f', [omega, fvel]));
+  listbox1.TopIndex := listbox1.Items.Count - 1;
+  listbox2.TopIndex := listbox2.Items.Count - 1;
+end;
+
+procedure TFormKnee.bersihgrafik;
+begin
+  series1.Clear;  series2.Clear;  series3.Clear;  series4.Clear;
+  series5.Clear;  series6.Clear;  series7.Clear;  series8.Clear;
+  series9.Clear;  series10.Clear; series11.Clear; series12.Clear;
+  listbox1.Items.Clear;
+  listbox1.Items.Add('Length | Force-Length');
+  listbox2.Items.Clear;
+  listbox2.Items.Add('Velocity | Force-Velocity');
+end;
+
+// reset semua variabel sebelum simulasi dimulai
+procedure TFormKnee.mulaisimulasi(ekstensi: Boolean; awal: Double);
+begin
+  if radiobutton1.Checked then
+    dt := 0.001
+  else
+    dt := 0.01;
+  bacaparameter;
+  isimemo;
+  bersihgrafik;
+  modeekstensi := ekstensi;
+  theta := awal;
+  omega := 0;
+  act := 0;
+  urec := 0;
+  nstep := 0;
+  simtime := 0;
+end;
+
+procedure TFormKnee.hentikan;
+begin
+  timer1.Enabled := False;
+  timer2.Enabled := False;
+  button1.Caption := 'Extension';
+  button2.Caption := 'Passive';
+end;
+
+// tampilkan ringkasan model dan parameter di memo
+procedure TFormKnee.isimemo;
+var
+  r: Integer;
+begin
+  hitungmatriks(Pi / 2, 0, Pi / 2);
+  with memo1.Lines do
+  begin
+    Clear;
+    Add('MODEL 3 SENDI: paha(1) betis(2) kaki(3), q = sudut absolut dari vertikal');
+    Add('Lagrange: M(q)q" + H(q)q^2 + G(q) = tau aktif + tau pasif');
+    Add('Q1 = tauh - tauk ; Q2 = tauk - taua ; Q3 = taua');
+    Add(Format('BH = %.0f cm   BW = %.1f kg', [bh, bw]));
+    Add(Format('m  (kg) : %.3f  %.3f  %.3f', [m1, m2, m3]));
+    Add(Format('l  (m)  : %.3f  %.3f  %.3f', [l1, l2, l3]));
+    Add(Format('a  (m)  : %.3f  %.3f  %.3f', [a1, a2, a3]));
+    Add(Format('I  (kgm2): %.4f  %.4f  %.4f', [i1, i2, i3]));
+    Add('M(q) pada q1=90, q2=0, q3=90 derajat:');
+    for r := 1 to 3 do
+      Add(Format('  %9.4f %9.4f %9.4f', [mmat[r, 1], mmat[r, 2], mmat[r, 3]]));
+    Add('G(q) = ' + Format('%.3f  %.3f  %.3f', [gvec[1], gvec[2], gvec[3]]));
+    Add('Lutut (hip & ankle ditahan): Ieff q2" = tm + tp - (G2+G3)');
+    Add(Format('Ieff = %.4f kgm2', [mmat[2, 2] + 2 * mmat[2, 3] + mmat[3, 3]]));
+    Add('tm = Fmax a f(l) f(v) r ; tp = -c qd + k1 e^(-k2(q-phi1)) - k3 e^(-k4(phi2-q))');
+    Add('da/dt = (u-a)(u/tr + (1-u)/tf), tr=100 ms, tf=150 ms');
+    Add('u = 0.5 tanh(15(s1-0.5)) + 0.5');
+  end;
+end;
+
+// gambar model kaki 3D
+procedure TFormKnee.render;
+var
+  sk: Double;
+begin
+  if rcgl = 0 then
+    Exit;
+  wglMakeCurrent(dcgl, rcgl);
+  sk := 100 / 7;    // skala meter ke satuan OpenGL
+
+  glClearColor(0.9, 0.9, 0.9, 0.0);
+  glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
+  glLoadIdentity;
+  glTranslatef(xpos, ypos, zpos);
+
+  glPushMatrix;
+    drawaxisz(5);
+  glPopMatrix;
+
+  // rotasi kamera dari trackbar
+  glRotatef(yaw, -1, 0, 0);
+  glRotatef(roll, 0, 0, -1);
+  glRotatef(pitch, 0, 1, 0);
+
+  glPushMatrix;
+    drawaxisxy(5);
+  glPopMatrix;
+
+  // pinggul dan paha (horizontal)
+  gluSphere(sphere, 0.9, 21, 21);
+  glPushMatrix;
+    glRotatef(90, 0, 1, 0);
+    gluCylinder(cylinder, 0.8, 0.55, l1 * sk, 32, 32);
+  glPopMatrix;
+
+  // lutut dan betis, diputar sesuai theta
+  glTranslatef(l1 * sk, 0, 0);
+  gluSphere(sphere, 0.6, 20, 20);
+  glRotatef(theta * 180 / Pi - 90, 0, 0, 1);
+  glRotatef(90, 0, 1, 0);
+  gluCylinder(cylinder, 0.55, 0.4, l2 * sk, 32, 32);
+
+  // pergelangan dan telapak kaki (tegak lurus betis)
+  glTranslatef(0, 0, l2 * sk);
+  gluSphere(sphere, 0.5, 20, 20);
+  glRotatef(-90, 1, 0, 0);
+  gluCylinder(cylinder, 0.5, 0.15, l3 * sk, 32, 32);
+
+  SwapBuffers(dcgl);
+end;
+
+// tombol Extension: mulai dari lutut fleksi 90 derajat
+procedure TFormKnee.button1click(Sender: TObject);
+begin
+  if timer1.Enabled then
+  begin
+    hentikan;
+    Exit;
+  end;
+  hentikan;
+  mulaisimulasi(True, 0);
+  button1.Caption := 'Stop';
+  timer1.Enabled := True;
+end;
+
+// tombol Passive: betis dilepas dari 60 derajat tanpa otot
+procedure TFormKnee.button2click(Sender: TObject);
+begin
+  if timer2.Enabled then
+  begin
+    hentikan;
+    Exit;
+  end;
+  hentikan;
+  mulaisimulasi(False, awalpasif);
+  button2.Caption := 'Stop';
+  timer2.Enabled := True;
+end;
+
+// tombol Reset
+procedure TFormKnee.button3click(Sender: TObject);
+begin
+  hentikan;
+  bersihgrafik;
+  theta := 0;
+  omega := 0;
+  act := 0;
+  simtime := 0;
+  nstep := 0;
+  render;
+end;
+
+procedure TFormKnee.button4click(Sender: TObject);
+begin
+end;
+
+// tiap tick: hitung, update grafik, gambar ulang, cek waktu selesai
+procedure TFormKnee.timer1timer(Sender: TObject);
+begin
+  jalankansimulasi;
+  perbaruigrafik;
+  render;
+  if simtime >= tstop then
+  begin
+    hentikan;
+    ShowMessage('Done');
+  end;
+end;
+
+// trackbar untuk putar dan geser tampilan 3D
+procedure TFormKnee.trackbar1change(Sender: TObject);
+begin
+  roll := trackbar1.Position;
+  render;
+end;
+
+procedure TFormKnee.trackbar2change(Sender: TObject);
+begin
+  pitch := trackbar2.Position;
+  render;
+end;
+
+procedure TFormKnee.trackbar3change(Sender: TObject);
+begin
+  yaw := trackbar3.Position;
+  render;
+end;
+
+procedure TFormKnee.trackbar4change(Sender: TObject);
+begin
+  xpos := trackbar4.Position;
+  render;
+end;
+
+procedure TFormKnee.trackbar5change(Sender: TObject);
+begin
+  ypos := trackbar5.Position;
+  render;
+end;
+
+procedure TFormKnee.trackbar6change(Sender: TObject);
+begin
+  zpos := trackbar6.Position;
+  render;
+end;
+
+end.
